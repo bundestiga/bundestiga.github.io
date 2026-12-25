@@ -12,6 +12,7 @@
   <!-- FIREBASE SDK -->
   <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-auth-compat.js"></script>
 
   <style>
     :root {
@@ -1305,9 +1306,73 @@
       .content-grid, .gallery-grid, .modes-grid { grid-template-columns: 1fr; }
       .events-grid { grid-template-columns: 1fr; }
     }
+
+    /* GİRİŞ EKRANI: giriş yapılana kadar sitenin geri kalanı gizli */
+    body:not(.unlocked) > *:not(#loginScreen) { display: none !important; }
+    body.unlocked > #loginScreen { display: none; }
+
+    .login-screen {
+      min-height: 100vh;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      padding: 20px;
+      background: linear-gradient(135deg, #fbf7ee 0%, #ede3cf 100%);
+    }
+
+    .login-box {
+      background: #faf4e8;
+      border: 1.5px solid #eddcca;
+      border-radius: 20px;
+      padding: 32px 26px;
+      width: 100%;
+      max-width: 340px;
+      text-align: center;
+      box-shadow: 0 15px 35px rgba(0, 0, 0, 0.12);
+    }
+
+    .login-box h1 {
+      font-family: 'Playfair Display', Georgia, serif;
+      font-size: 28px;
+      font-weight: 500;
+      color: #3b332b;
+      margin-bottom: 20px;
+    }
+
+    .login-box input {
+      width: 100%;
+      padding: 12px 14px;
+      border-radius: 12px;
+      border: 1px solid #d8cab7;
+      font-family: inherit;
+      font-size: 16px;
+      margin-bottom: 12px;
+      user-select: text;
+    }
+
+    .login-box button { width: 100%; }
+
+    .login-error {
+      min-height: 20px;
+      margin-top: 12px;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: #b3392b;
+    }
   </style>
 </head>
 <body>
+
+  <!-- GİRİŞ EKRANI -->
+  <div class="login-screen" id="loginScreen">
+    <form class="login-box" id="loginForm">
+      <h1>Bundestiga</h1>
+      <input type="text" id="loginUser" placeholder="Kullanıcı adı" autocomplete="username" autocapitalize="none" spellcheck="false" aria-label="Kullanıcı adı" required>
+      <input type="password" id="loginPassword" placeholder="Parola" autocomplete="current-password" aria-label="Parola" required>
+      <button type="submit" class="btn-modal-save" id="btnLogin">Giriş</button>
+      <div class="login-error" id="loginError" role="alert"></div>
+    </form>
+  </div>
 
   <!-- MENÜ BUTONU (HAMBURGER) -->
   <div class="menu-trigger" id="menuToggle" title="Menü">
@@ -1333,6 +1398,9 @@
       </div>
       <div class="nav-item" data-target="catalogScreen">
         <span>🧥</span> Askılık Kataloğu
+      </div>
+      <div class="nav-item" id="btnLogout">
+        <span>🚪</span> Çıkış Yap
       </div>
     </div>
   </aside>
@@ -1454,6 +1522,7 @@
           <button class="filter-btn active" data-filter="all">Tümü</button>
           <button class="filter-btn" data-filter="pending">Yapılacaklar</button>
           <button class="filter-btn" data-filter="completed">Yapılanlar</button>
+          <button class="filter-btn" data-filter="archived">Arşiv</button>
         </div>
 
         <!-- Parşömen Kart Izgarası -->
@@ -1641,12 +1710,17 @@
 
     firebase.initializeApp(firebaseConfig);
     const db = firebase.firestore();
+    const auth = firebase.auth();
+
+    // Firebase e-posta istediği için kullanıcı adı bu alan adıyla tamamlanır (gerçek posta kutusu değildir).
+    const LOGIN_DOMAIN = "@bundestiga-app.firebaseapp.com";
+    const toLoginEmail = name => name.trim().replace(/[İı]/g, 'i').toLowerCase() + LOGIN_DOMAIN;
 
     // 1. SOL MENÜ VE EKRAN KALICILIĞI
     const menuToggle = document.getElementById('menuToggle');
     const sidebar = document.getElementById('sidebar');
     const sidebarOverlay = document.getElementById('sidebarOverlay');
-    const navItems = document.querySelectorAll('.nav-item');
+    const navItems = document.querySelectorAll('.nav-item[data-target]');
     const viewSections = document.querySelectorAll('.view-section');
 
     function toggleSidebar(open) {
@@ -1814,7 +1888,7 @@
       });
     });
 
-    db.collection('app_state').doc('kiss_counter').onSnapshot(doc => {
+    const listenKissCounter = () => db.collection('app_state').doc('kiss_counter').onSnapshot(doc => {
       if (doc.exists && doc.data().lastKissTime) {
         lastKissTime = doc.data().lastKissTime;
         localStorage.setItem('last_kiss_timestamp', lastKissTime);
@@ -1911,14 +1985,16 @@
       reader.readAsDataURL(file);
     }
 
-    db.collection('events').orderBy('createdAt', 'desc').onSnapshot(snapshot => {
+    const listenEvents = () => db.collection('events').orderBy('createdAt', 'desc').onSnapshot(snapshot => {
       events = [];
       snapshot.forEach(doc => {
         events.push({ id: doc.id, ...doc.data() });
       });
+      document.getElementById('syncStatus').textContent = "☁️ Bulut Senkronizasyonu Aktif";
       renderEvents();
     }, err => {
       console.error("Firestore okuma hatası:", err);
+      document.getElementById('syncStatus').textContent = "⚠️ Anılar okunamadı (" + err.code + "). Verileriniz silinmedi, erişim ayarını kontrol edin.";
     });
 
     document.getElementById('btnSaveEvent').addEventListener('click', () => {
@@ -1966,10 +2042,21 @@
       }
     });
 
-    function deleteEvent(id) {
-      if (confirm("Bu etkinliği buluttan tamamen silmek istediğinize emin misiniz?")) {
-        db.collection('events').doc(id).delete().catch(err => alert(err.message));
+    // Hiçbir etkinlik kalıcı silinmez: kayıt "events" içinde kalır, archived: true olur.
+    function archiveEvent(id) {
+      if (confirm("Bu etkinlik arşive kaldırılsın mı? Arşiv sekmesinden geri alabilirsiniz.")) {
+        db.collection('events').doc(id).update({
+          archived: true,
+          archivedAt: Date.now()
+        }).catch(err => alert(err.message));
       }
+    }
+
+    function restoreEvent(id) {
+      db.collection('events').doc(id).update({
+        archived: false,
+        archivedAt: null
+      }).catch(err => alert(err.message));
     }
 
     function toggleEventDone(id, currentStatus) {
@@ -2011,6 +2098,8 @@
       });
 
       const filteredEvents = sortedEvents.filter(evt => {
+        if (currentFilter === 'archived') return evt.archived;
+        if (evt.archived) return false;
         if (currentFilter === 'pending') return !evt.done;
         if (currentFilter === 'completed') return evt.done;
         return true;
@@ -2036,7 +2125,9 @@
             <span class="card-status-pill ${evt.done ? 'completed' : 'pending'}" onclick="toggleEventDone('${evt.id}', ${evt.done})">
               ${evt.done ? '✓ Yapıldı' : '⏳ Yapılacak'}
             </span>
-            <button class="btn-delete-card" onclick="deleteEvent('${evt.id}')" title="Etkinliği Sil">🗑 Sil</button>
+            ${evt.archived
+              ? `<button class="btn-delete-card" onclick="restoreEvent('${evt.id}')" title="Arşivden geri al">↩ Geri Al</button>`
+              : `<button class="btn-delete-card" onclick="archiveEvent('${evt.id}')" title="Arşive kaldır">🗑 Sil</button>`}
           </div>
 
           <div class="polaroid-frame">
@@ -2073,6 +2164,53 @@
     }
 
     renderEvents();
+
+    // ================= 4. GİRİŞ =================
+    const loginError = document.getElementById('loginError');
+    const loginPassword = document.getElementById('loginPassword');
+    const btnLogin = document.getElementById('btnLogin');
+    let stopListeners = [];
+
+    const LOGIN_ERRORS = {
+      'auth/too-many-requests': "Çok fazla deneme yapıldı. Biraz bekleyip tekrar deneyin.",
+      'auth/network-request-failed': "İnternet bağlantısı kurulamadı.",
+      'auth/operation-not-allowed': "Firebase'de E-posta/Parola girişi henüz açılmamış.",
+      'auth/configuration-not-found': "Firebase'de Authentication henüz açılmamış."
+    };
+
+    document.getElementById('loginForm').addEventListener('submit', e => {
+      e.preventDefault();
+      loginError.textContent = '';
+      btnLogin.disabled = true;
+      auth.signInWithEmailAndPassword(toLoginEmail(document.getElementById('loginUser').value), loginPassword.value)
+        .catch(err => {
+          console.error(err);
+          loginError.textContent = LOGIN_ERRORS[err.code] || "Kullanıcı adı veya parola yanlış.";
+        })
+        .finally(() => {
+          loginPassword.value = '';
+          btnLogin.disabled = false;
+        });
+    });
+
+    document.getElementById('btnLogout').addEventListener('click', () => {
+      toggleSidebar(false);
+      auth.signOut();
+    });
+
+    auth.onAuthStateChanged(user => {
+      stopListeners.forEach(stop => stop());
+      stopListeners = [];
+      document.body.classList.toggle('unlocked', !!user);
+      if (user) {
+        stopListeners = [listenKissCounter(), listenEvents()];
+      } else {
+        events = [];
+        renderEvents();
+        document.querySelectorAll('.modal-backdrop.show').forEach(m => m.classList.remove('show'));
+        detailPopupText.textContent = '';
+      }
+    });
   </script>
 </body>
 </html>
