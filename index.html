@@ -1699,7 +1699,7 @@
   <script>
     // ================= SİZİN GERÇEK FIREBASE YAPILANDIRMANIZ =================
     const firebaseConfig = {
-      apiKey: "AIzaSyA1OcrfJee7eL6PW9ycYELG3Bu9FZZKMnw",
+      apiKey: "AIzaSyA1OcrfJeE7eL6PW9ycYELG3Bu9FZZKMnw",
       authDomain: "bundestiga-app.firebaseapp.com",
       projectId: "bundestiga-app",
       storageBucket: "bundestiga-app.firebasestorage.app",
@@ -2171,7 +2171,13 @@
     const btnLogin = document.getElementById('btnLogin');
     let stopListeners = [];
 
+    const WRONG_LOGIN = "Kullanıcı adı veya parola yanlış.";
     const LOGIN_ERRORS = {
+      'auth/invalid-credential': WRONG_LOGIN,
+      'auth/invalid-login-credentials': WRONG_LOGIN,
+      'auth/wrong-password': WRONG_LOGIN,
+      'auth/user-not-found': WRONG_LOGIN,
+      'auth/invalid-email': "Kullanıcı adını yalnızca isim olarak yazın, örneğin: Cihan",
       'auth/too-many-requests': "Çok fazla deneme yapıldı. Biraz bekleyip tekrar deneyin.",
       'auth/network-request-failed': "İnternet bağlantısı kurulamadı.",
       'auth/operation-not-allowed': "Firebase'de E-posta/Parola girişi henüz açılmamış.",
@@ -2185,7 +2191,7 @@
       auth.signInWithEmailAndPassword(toLoginEmail(document.getElementById('loginUser').value), loginPassword.value)
         .catch(err => {
           console.error(err);
-          loginError.textContent = LOGIN_ERRORS[err.code] || "Kullanıcı adı veya parola yanlış.";
+          loginError.textContent = LOGIN_ERRORS[err.code] || "Giriş yapılamadı, sorun parolanızda olmayabilir. (" + err.code + ")";
         })
         .finally(() => {
           loginPassword.value = '';
