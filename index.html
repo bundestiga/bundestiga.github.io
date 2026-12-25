@@ -675,6 +675,26 @@
       transition: all 0.2s ease;
     }
 
+    .events-top-actions {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
+    .btn-backup {
+      background: rgba(255, 255, 255, 0.85);
+      border: 1px solid #dfd3bf;
+      padding: 12px 18px;
+      border-radius: 16px;
+      font-size: 14px;
+      font-weight: 600;
+      color: #8c604b;
+      cursor: pointer;
+    }
+
+    .btn-backup:disabled { opacity: 0.6; cursor: default; }
+
     .btn-create-event:hover {
       background: #9d6d56;
       transform: translateY(-2px);
@@ -1512,9 +1532,12 @@
               <div class="sync-status" id="syncStatus">☁️ Bulut Senkronizasyonu Aktif</div>
             </div>
           </div>
-          <button class="btn-create-event" id="btnOpenEventModal">
-            <span>+</span> Yeni Etkinlik
-          </button>
+          <div class="events-top-actions">
+            <button class="btn-backup" id="btnBackup">⬇ Yedek İndir</button>
+            <button class="btn-create-event" id="btnOpenEventModal">
+              <span>+</span> Yeni Etkinlik
+            </button>
+          </div>
         </div>
 
         <!-- Filtreler -->
@@ -2164,6 +2187,165 @@
     }
 
     renderEvents();
+
+    // ================= YEDEK İNDİRME =================
+    const btnBackup = document.getElementById('btnBackup');
+
+    // Sayfaları canvas'a çizer (emoji ve Türkçe harfler için), her sayfayı JPEG olarak döndürür.
+    async function drawBackupPages(list) {
+      const W = 1240, H = 1754, M = 110, SERIF = 'Georgia, serif';
+      const canvas = document.createElement('canvas');
+      canvas.width = W;
+      canvas.height = H;
+      const ctx = canvas.getContext('2d');
+      const pages = [];
+      let y = M;
+
+      const clearPage = () => {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, W, H);
+        y = M;
+      };
+      const finishPage = async () => {
+        const blob = await new Promise(done => canvas.toBlob(done, 'image/jpeg', 0.85));
+        pages.push(new Uint8Array(await blob.arrayBuffer()));
+        clearPage();
+      };
+
+      async function write(text, size, color, bold) {
+        const font = (bold ? 'bold ' : '') + size + 'px ' + SERIF;
+        const lineHeight = Math.round(size * 1.5);
+        ctx.font = font;
+        const lines = [];
+        String(text).split(/\r?\n/).forEach(paragraph => {
+          let line = '';
+          paragraph.split(' ').forEach(word => {
+            const joined = line ? line + ' ' + word : word;
+            if (ctx.measureText(joined).width <= W - 2 * M) { line = joined; return; }
+            if (line) lines.push(line);
+            line = '';
+            Array.from(word).forEach(ch => {
+              if (ctx.measureText(line + ch).width > W - 2 * M) { lines.push(line); line = ''; }
+              line += ch;
+            });
+          });
+          lines.push(line);
+        });
+        for (const line of lines) {
+          if (y + lineHeight > H - M) await finishPage();
+          ctx.font = font;
+          ctx.fillStyle = color;
+          ctx.textBaseline = 'top';
+          ctx.fillText(line, M, y);
+          y += lineHeight;
+        }
+      }
+
+      async function heading(text) {
+        y += 24;
+        if (y + 130 > H - M) await finishPage();
+        await write(text, 27, '#b58269', true);
+        y += 6;
+      }
+
+      clearPage();
+      await write('Bundestiga · Anı Yedeği', 46, '#8c604b', true);
+      await write(new Date().toLocaleString('tr-TR') + ' · ' + list.length + ' etkinlik', 24, '#8a7a68');
+      y += 40;
+
+      for (let i = 0; i < list.length; i++) {
+        const evt = list[i];
+        if (i > 0) await finishPage();
+        await write((i + 1) + '. ' + evt.title, 40, '#8c604b', true);
+        const when = new Date(evt.datetime).toLocaleString('tr-TR', { dateStyle: 'long', timeStyle: 'short' });
+        await write(when + ' · ' + (evt.done ? 'Yapıldı' : 'Yapılacak') + (evt.archived ? ' · Arşivde' : ''), 24, '#8a7a68');
+        y += 16;
+
+        if (evt.image) {
+          const img = new Image();
+          img.src = evt.image;
+          await img.decode();
+          const scale = Math.min((W - 2 * M) / img.width, 720 / img.height);
+          const w = img.width * scale, h = img.height * scale;
+          if (y + h > H - M) await finishPage();
+          ctx.drawImage(img, (W - w) / 2, y, w, h);
+          y += h + 10;
+        }
+
+        await heading('Alınan notlar');
+        await write(evt.planNote || '—', 27, '#37352f');
+        await heading('Mühürlü anı');
+        await write(evt.lockedMemory || '—', 27, '#37352f');
+      }
+      await finishPage();
+      return { pages, W, H };
+    }
+
+    function buildPdf({ pages, W, H }) {
+      const enc = new TextEncoder();
+      const parts = [], offsets = [];
+      let size = 0;
+      const add = data => {
+        const bytes = typeof data === 'string' ? enc.encode(data) : data;
+        parts.push(bytes);
+        size += bytes.length;
+      };
+      const obj = (id, ...body) => {
+        offsets[id] = size;
+        add(id + ' 0 obj\n');
+        body.forEach(add);
+        add('\nendobj\n');
+      };
+
+      add('%PDF-1.4\n');
+      obj(1, '<< /Type /Catalog /Pages 2 0 R >>');
+      obj(2, '<< /Type /Pages /Count ' + pages.length + ' /Kids [' + pages.map((_, i) => (3 + i * 3) + ' 0 R').join(' ') + '] >>');
+      pages.forEach((jpeg, i) => {
+        const id = 3 + i * 3;
+        const draw = 'q 595 0 0 842 0 0 cm /I Do Q';
+        obj(id, '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /XObject << /I ' + (id + 2) + ' 0 R >> >> /Contents ' + (id + 1) + ' 0 R >>');
+        obj(id + 1, '<< /Length ' + draw.length + ' >>\nstream\n' + draw + '\nendstream');
+        obj(id + 2, '<< /Type /XObject /Subtype /Image /Width ' + W + ' /Height ' + H + ' /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ' + jpeg.length + ' >>\nstream\n', jpeg, '\nendstream');
+      });
+      const xref = size, count = offsets.length;
+      add('xref\n0 ' + count + '\n0000000000 65535 f \n');
+      for (let id = 1; id < count; id++) add(String(offsets[id]).padStart(10, '0') + ' 00000 n \n');
+      add('trailer\n<< /Size ' + count + ' /Root 1 0 R >>\nstartxref\n' + xref + '\n%%EOF');
+      return new Blob(parts, { type: 'application/pdf' });
+    }
+
+    function downloadBlob(blob, name) {
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(blob);
+      link.download = name;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+    }
+
+    btnBackup.addEventListener('click', async () => {
+      if (events.length === 0) {
+        alert("Anılar henüz yüklenmedi, yedek alınamadı. Biraz bekleyip tekrar deneyin.");
+        return;
+      }
+      btnBackup.disabled = true;
+      btnBackup.textContent = "Hazırlanıyor...";
+      try {
+        const list = [...events].sort((a, b) => new Date(a.datetime) - new Date(b.datetime));
+        const now = new Date();
+        const stamp = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map(n => String(n).padStart(2, '0')).join('-');
+        downloadBlob(buildPdf(await drawBackupPages(list)), 'Bundestiga_Yedek_' + stamp + '.pdf');
+        await new Promise(done => setTimeout(done, 800));
+        downloadBlob(new Blob([JSON.stringify({ yedekTarihi: now.toISOString(), lastKissTime, events: list }, null, 2)], { type: 'application/json' }), 'Bundestiga_Yedek_' + stamp + '.json');
+      } catch (err) {
+        console.error(err);
+        alert("Yedek hazırlanamadı: " + err.message);
+      } finally {
+        btnBackup.disabled = false;
+        btnBackup.textContent = "⬇ Yedek İndir";
+      }
+    });
 
     // ================= 4. GİRİŞ =================
     const loginError = document.getElementById('loginError');
